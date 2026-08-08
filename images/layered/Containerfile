@@ -21,17 +21,43 @@ RUN --mount=type=secret,id=apps_json,target=/opt/frappe/apps.json,uid=1000,gid=1
     --no-procfile \
     --no-backups \
     --skip-redis-config-generation \
+    --skip-assets \    # Add this line to skip asset building
     --verbose \
     /home/frappe/frappe-bench && \
   cd /home/frappe/frappe-bench && \
   echo "{}" > sites/common_site_config.json && \
   find apps -mindepth 1 -path "*/.git" | xargs rm -fr
 
+# Add a new stage for building assets with Redis
+FROM ${FRAPPE_IMAGE_PREFIX}/build:${FRAPPE_BRANCH} AS asset-builder
+
+USER root
+RUN apt-get update && apt-get install -y redis-server && apt-get clean
+
+USER frappe
+COPY --from=builder --chown=frappe:frappe /home/frappe/frappe-bench /home/frappe/frappe-bench
+
+WORKDIR /home/frappe/frappe-bench
+
+# Start Redis and build assets
+RUN echo '#!/bin/bash\n\
+set -e\n\
+echo "Starting Redis for asset compilation..."\n\
+redis-server --daemonize yes\n\
+echo "Waiting for Redis to start..."\n\
+sleep 3\n\
+echo "Building assets..."\n\
+bench build --force\n\
+echo "Stopping Redis..."\n\
+redis-cli shutdown\n\
+' > /build-assets.sh && chmod +x /build-assets.sh && /build-assets.sh
+
 FROM ${FRAPPE_IMAGE_PREFIX}/base:${FRAPPE_BRANCH} AS backend
 
 USER frappe
 
-COPY --from=builder --chown=frappe:frappe /home/frappe/frappe-bench /home/frappe/frappe-bench
+# Copy from asset-builder instead of builder
+COPY --from=asset-builder --chown=frappe:frappe /home/frappe/frappe-bench /home/frappe/frappe-bench
 
 WORKDIR /home/frappe/frappe-bench
 
@@ -45,7 +71,6 @@ VOLUME [ \
 ]
 
 USER root
-# This entrypoint script link build assets of the image to the mounted sites volume at container initialization
 COPY resources/core/main-entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 755 /usr/local/bin/entrypoint.sh
 
@@ -54,5 +79,4 @@ RUN chmod 755 /usr/local/bin/start.sh
 
 USER frappe
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
 CMD ["start.sh"]
