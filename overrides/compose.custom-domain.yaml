@@ -1,11 +1,12 @@
 services:
   custom-domain:
     image: caddy:2
+    restart: unless-stopped
     command:
       - caddy
       - reverse-proxy
       - --to
-      - frontend:8080
+      - frontend:${NGINX_LISTEN_PORT:-8080}
       - --from
       - :2016
     labels:
